@@ -70,6 +70,8 @@ If `--config` and `POCKET_SHIELD_CONFIG` are both omitted, default path is `conf
 
 Published images are available on [Docker Hub](https://hub.docker.com/r/pgilad/pocket-shield) for `linux/amd64` and `linux/arm64`.
 
+The `latest` tag points to the most recent release. To keep a deployment on a specific release, use its immutable dated tag from the [Docker Hub tags page](https://hub.docker.com/r/pgilad/pocket-shield/tags).
+
 Pull:
 
 ```fish
@@ -96,7 +98,11 @@ docker build -t pocket-shield:local .
 
 The source repository is [pgilad/pocket-shield on GitHub](https://github.com/pgilad/pocket-shield).
 
-GitHub Actions builds both platforms for pull requests. Changes to application code, dependencies, the example config, or container build files on `main` build and publish both platforms to Docker Hub. Each platform builds on a native runner. Publishing combines the images after both builds pass. Each release has a dated tag in `YYYY.MM.DD.HHMMSS` format based on the commit time in UTC, and updates `latest`. Publishing skips a dated tag that already exists. The publish workflow can also be started manually.
+GitHub Actions builds both platforms for pull requests. Changes to application code, dependencies, the example config, or container build files on `main` build and publish both platforms to Docker Hub. Each platform builds on a native runner. Publishing combines the images after both builds pass.
+
+Each release gets a dated tag in `YYYY.MM.DD.HHMMSS` format based on the commit time in UTC and updates `latest`. In Docker Hub, select **Specific tags are immutable** and set the rule to `^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}$`. This protects the dated tags and lets CI update `latest`.
+
+You can start the publish workflow manually. A new run skips publishing if the dated tag already exists. If the publish job created the dated tag but failed to update `latest`, correct the cause and select **Re-run failed jobs** on the original run while its build artifacts are still available.
 
 The publish workflow needs the repository variable `DOCKERHUB_USERNAME` and repository secret `DOCKERHUB_TOKEN`. The token must allow writes to `pgilad/pocket-shield`.
 
