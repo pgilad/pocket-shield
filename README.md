@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.99.1-orange.svg" alt="Rust 1.99.1" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.100.1-orange.svg" alt="Rust 1.100.1" /></a>
   <a href="https://hub.docker.com/r/pgilad/pocket-shield"><img src="https://img.shields.io/badge/docker-multi--arch-2496ED.svg" alt="Docker multi-arch" /></a>
 </p>
 
