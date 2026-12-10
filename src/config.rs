@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use ipnet::IpNet;
 use serde::Deserialize;
 use url::Url;
 
@@ -23,6 +25,8 @@ pub struct RuntimeConfig {
     /// Impact: controls which interface/port accepts inbound traffic.
     /// Default: `"0.0.0.0:8080"`.
     pub listen_addr: String,
+    /// Proxy addresses allowed to supply client IPs for rate limiting.
+    pub trusted_proxies: Vec<IpNet>,
     /// Public HTTPS base URL for this gateway.
     /// Impact: used to build externally visible links and callback URL.
     /// Default: required (no fallback).
@@ -213,6 +217,8 @@ struct GatewayConfig {
     /// Impact: controls where HTTP server accepts traffic.
     /// Default: `"0.0.0.0:8080"`.
     listen_addr: Option<String>,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
     /// Session TTL in seconds.
     /// Impact: controls login persistence duration.
     /// Default: `43_200`.
@@ -509,6 +515,20 @@ impl RuntimeConfig {
         }
 
         let logging = parsed.logging.unwrap_or_default();
+        let trusted_proxies = parsed
+            .gateway
+            .trusted_proxies
+            .iter()
+            .map(|proxy| {
+                proxy
+                    .parse::<IpAddr>()
+                    .map(|ip| IpNet::from(ip.to_canonical()))
+                    .or_else(|_| proxy.parse::<IpNet>())
+                    .with_context(|| {
+                        format!("invalid address or CIDR in gateway.trusted_proxies: {proxy}")
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {
             issuer,
@@ -517,6 +537,7 @@ impl RuntimeConfig {
                 .gateway
                 .listen_addr
                 .unwrap_or_else(|| "0.0.0.0:8080".to_string()),
+            trusted_proxies,
             public_base_url,
             callback_url,
             gateway_shared_secret: shared_secret,

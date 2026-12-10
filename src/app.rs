@@ -1,6 +1,6 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Query, State};
@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
+use ipnet::IpNet;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use tower_http::trace::TraceLayer;
@@ -21,10 +22,9 @@ use crate::models::{IdentityClaims, LoginTransaction};
 use crate::oidc::{OidcError, OidcManager};
 use crate::rate_limit::FixedWindowRateLimiter;
 use crate::store::{LoginStateStore, SessionStore};
-use crate::util::{
-    build_pkce_challenge, normalize_host, parse_x_forwarded_for, random_token,
-    validate_redirect_url,
-};
+use crate::util::{build_pkce_challenge, normalize_host, random_token, validate_redirect_url};
+
+const LOGIN_COOKIE_PREFIX: &str = "__Host-pocket-shield-login-";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -108,7 +108,7 @@ async fn login_handler(
     Query(query): Query<LoginQuery>,
 ) -> Response {
     let request_id = request_id(&headers);
-    let ip = source_ip(&headers, addr);
+    let ip = source_ip(&headers, addr.ip(), &state.config.trusted_proxies);
     if !state.login_rate_limiter.allow(format!("login:{ip}")).await {
         warn!(request_id = %request_id, ip = %ip, outcome = "rate_limited", endpoint = "/login");
         return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
@@ -151,20 +151,6 @@ async fn login_handler(
         (None, None)
     };
 
-    state
-        .login_states
-        .insert(
-            state_token.clone(),
-            LoginTransaction {
-                nonce: nonce.clone(),
-                pkce_verifier,
-                rd: rd_url.to_string(),
-                client_key: client.key.clone(),
-                expires_at: Instant::now() + state.config.login_ttl,
-            },
-        )
-        .await;
-
     let discovery = match state.oidc.discovery().await {
         Ok(discovery) => discovery,
         Err(error) => {
@@ -202,8 +188,31 @@ async fn login_handler(
         }
     }
 
+    let browser_token = random_token(32);
+    let cookie = login_cookie(
+        format!("{LOGIN_COOKIE_PREFIX}{state_token}"),
+        browser_token.clone(),
+        state.config.login_ttl,
+    );
+    state
+        .login_states
+        .insert(
+            state_token,
+            LoginTransaction {
+                browser_token,
+                nonce,
+                pkce_verifier,
+                rd: rd_url.to_string(),
+                client_key: client.key.clone(),
+                expires_at: Instant::now() + state.config.login_ttl,
+            },
+        )
+        .await;
+
     info!(request_id = %request_id, host = %host, outcome = "redirect_oidc");
-    redirect(authorize_url.as_ref())
+    let mut response = redirect(authorize_url.as_ref());
+    append_cookie(&mut response, cookie);
+    response
 }
 
 async fn callback_handler(
@@ -213,7 +222,7 @@ async fn callback_handler(
     Query(query): Query<CallbackQuery>,
 ) -> Response {
     let request_id = request_id(&headers);
-    let ip = source_ip(&headers, addr);
+    let ip = source_ip(&headers, addr.ip(), &state.config.trusted_proxies);
     if !state
         .callback_rate_limiter
         .allow(format!("callback:{ip}"))
@@ -232,7 +241,16 @@ async fn callback_handler(
         None => return (StatusCode::BAD_REQUEST, "missing code").into_response(),
     };
 
-    let login_tx = match state.login_states.take_valid(&state_token).await {
+    let cookie_name = format!("{LOGIN_COOKIE_PREFIX}{state_token}");
+    let Some(browser_token) = cookie_value(&headers, &cookie_name) else {
+        warn!(request_id = %request_id, outcome = "missing_login_cookie");
+        return (StatusCode::UNAUTHORIZED, "invalid or expired state").into_response();
+    };
+    let login_tx = match state
+        .login_states
+        .take_valid(&state_token, &browser_token)
+        .await
+    {
         Some(tx) => tx,
         None => {
             warn!(request_id = %request_id, outcome = "invalid_state");
@@ -240,6 +258,20 @@ async fn callback_handler(
         }
     };
 
+    let mut response = complete_login(&state, login_tx, &code, &request_id).await;
+    append_cookie(
+        &mut response,
+        login_cookie(cookie_name, String::new(), Duration::ZERO),
+    );
+    response
+}
+
+async fn complete_login(
+    state: &AppState,
+    login_tx: LoginTransaction,
+    code: &str,
+    request_id: &str,
+) -> Response {
     let client = match client_for_key(&state.config, &login_tx.client_key) {
         Some(client) => client,
         None => return (StatusCode::UNAUTHORIZED, "invalid client mapping").into_response(),
@@ -250,7 +282,7 @@ async fn callback_handler(
         .exchange_code(
             &client.client_id,
             &client.client_secret,
-            &code,
+            code,
             state.config.callback_url.as_ref(),
             login_tx.pkce_verifier.as_deref(),
         )
@@ -288,9 +320,7 @@ async fn callback_handler(
 
     let mut response = redirect(&login_tx.rd);
     let cookie = build_session_cookie(&state.config, &session_id);
-    if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
-        response.headers_mut().insert(SET_COOKIE, value);
-    }
+    append_cookie(&mut response, cookie);
 
     info!(request_id = %request_id, user = %claims.sub, outcome = "login_success");
     response
@@ -303,9 +333,7 @@ async fn logout_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
 
     let mut response = redirect(state.config.logout_redirect.as_ref());
     let cookie = clear_session_cookie(&state.config);
-    if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
-        response.headers_mut().insert(SET_COOKIE, value);
-    }
+    append_cookie(&mut response, cookie);
     response
 }
 
@@ -401,14 +429,30 @@ fn is_authorized(config: &RuntimeConfig, host: &str, claims: &IdentityClaims) ->
         .any(|group| required_groups.iter().any(|required| required == group))
 }
 
-fn source_ip(headers: &HeaderMap, addr: SocketAddr) -> String {
-    if let Some(value) = header_str(headers, "x-forwarded-for")
-        && let Some(ip) = parse_x_forwarded_for(value)
-    {
-        return ip;
+fn source_ip(headers: &HeaderMap, peer: IpAddr, trusted_proxies: &[IpNet]) -> IpAddr {
+    let peer = peer.to_canonical();
+    let is_trusted = |ip: IpAddr| trusted_proxies.iter().any(|network| network.contains(&ip));
+    if !is_trusted(peer) {
+        return peer;
     }
 
-    addr.ip().to_string()
+    // Each trusted proxy appends its peer. Stop at the first address outside the trust boundary.
+    let mut source = peer;
+    for header in headers.get_all("x-forwarded-for").iter().rev() {
+        let Ok(value) = header.to_str() else {
+            return peer;
+        };
+        for entry in value.rsplit(',') {
+            let Ok(ip) = entry.trim().parse::<IpAddr>() else {
+                return peer;
+            };
+            source = ip.to_canonical();
+            if !is_trusted(source) {
+                return source;
+            }
+        }
+    }
+    source
 }
 
 fn request_id(headers: &HeaderMap) -> String {
@@ -429,6 +473,16 @@ fn build_session_cookie(config: &RuntimeConfig, session_id: &str) -> Cookie<'sta
         .build()
 }
 
+fn login_cookie(name: String, value: String, max_age: Duration) -> Cookie<'static> {
+    Cookie::build((name, value))
+        .path("/")
+        .http_only(true)
+        .secure(true)
+        .same_site(SameSite::Lax)
+        .max_age(CookieDuration::seconds(max_age.as_secs() as i64))
+        .build()
+}
+
 fn clear_session_cookie(config: &RuntimeConfig) -> Cookie<'static> {
     Cookie::build((config.cookie_name.clone(), String::new()))
         .path("/")
@@ -440,19 +494,21 @@ fn clear_session_cookie(config: &RuntimeConfig) -> Cookie<'static> {
         .build()
 }
 
-fn cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
-    let cookie_header = headers.get(COOKIE)?.to_str().ok()?;
-
-    for kv in cookie_header.split(';') {
-        let mut parts = kv.trim().splitn(2, '=');
-        let name = parts.next()?.trim();
-        let value = parts.next()?.trim();
-        if name == cookie_name {
-            return Some(value.to_string());
-        }
+fn append_cookie(response: &mut Response, cookie: Cookie<'static>) {
+    if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
+        response.headers_mut().append(SET_COOKIE, value);
     }
+}
 
-    None
+fn cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .find(|cookie| cookie.name() == cookie_name)
+        .map(|cookie| cookie.value().to_string())
 }
 
 fn client_for_key<'a>(
@@ -471,4 +527,48 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 fn secrets_match(lhs: &str, rhs: &str) -> bool {
     lhs.as_bytes().ct_eq(rhs.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_ip_uses_the_direct_peer_when_no_proxy_is_trusted() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.5"));
+        let peer = "192.0.2.10".parse().unwrap();
+
+        assert_eq!(source_ip(&headers, peer, &[]), peer);
+    }
+
+    #[test]
+    fn source_ip_uses_the_first_untrusted_hop_from_the_right() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.0.2.5, 2001:db8::2"),
+        );
+        headers.append("x-forwarded-for", HeaderValue::from_static("10.0.0.3"));
+        let peer = "::ffff:10.0.0.4".parse().unwrap();
+        let trusted = ["10.0.0.0/24".parse().unwrap()];
+
+        assert_eq!(
+            source_ip(&headers, peer, &trusted),
+            "2001:db8::2".parse::<IpAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn source_ip_uses_the_direct_peer_for_a_malformed_proxy_hop() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.0.2.5, invalid"),
+        );
+        let peer = "10.0.0.4".parse().unwrap();
+        let trusted = ["10.0.0.0/24".parse().unwrap()];
+
+        assert_eq!(source_ip(&headers, peer, &trusted), peer);
+    }
 }

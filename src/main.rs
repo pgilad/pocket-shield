@@ -96,7 +96,10 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("failed to bind {}", config.listen_addr))?;
 
-    info!(addr = %config.listen_addr, "pocket-shield listening");
+    let listen_addr = listener
+        .local_addr()
+        .context("failed to get bound address")?;
+    info!(addr = %listen_addr, "pocket-shield listening");
 
     axum::serve(
         listener,

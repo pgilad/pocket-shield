@@ -81,12 +81,14 @@ docker pull docker.io/pgilad/pocket-shield:latest
 Run:
 
 ```fish
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -v "$PWD/config.toml:/config.toml:ro" \
   -v "$PWD/secrets:/run/secrets:ro" \
   -e POCKET_SHIELD_CONFIG=/config.toml \
   docker.io/pgilad/pocket-shield:latest
 ```
+
+When Caddy runs in a container, connect both containers to the same private Docker network and omit the port mapping.
 
 To build locally:
 
@@ -98,7 +100,7 @@ docker build -t pocket-shield:local .
 
 The source repository is [pgilad/pocket-shield on GitHub](https://github.com/pgilad/pocket-shield).
 
-GitHub Actions builds both platforms for pull requests. Changes to application code, dependencies, the example config, or container build files on `main` build and publish both platforms to Docker Hub. Each platform builds on a native runner. Publishing combines the images after both builds pass.
+GitHub Actions runs formatting, Clippy, tests, and dependency checks before it builds either platform. Changes to application code, dependencies, the example config, or container build files on `main` build and publish both platforms to Docker Hub. Each platform builds on a native runner. Publishing combines the images after both builds pass.
 
 Each release gets a dated tag in `YYYY.MM.DD.HHMMSS` format based on the commit time in UTC and updates `latest`. In Docker Hub, select **Specific tags are immutable** and set the rule to `^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}$`. This protects the dated tags and lets CI update `latest`.
 
@@ -145,7 +147,7 @@ docker buildx bake --push
 - Session cookies are `Secure`, `HttpOnly`, and `SameSite=Lax`.
 - Identity headers are injected only after successful authentication and authorization.
 - Host-based authorization is enforced via `default_policy` and `host_policies`.
-- Login and callback endpoints are rate-limited by source IP, with bounded in-memory limiter state.
+- Login and callback endpoints are rate-limited by source IP. Set `gateway.trusted_proxies` to the proxy IP addresses or CIDR ranges that supply `X-Forwarded-For`. With an empty list, requests use the direct peer IP, so all requests through the same proxy share one limit.
 - OIDC discovery and JWKS are cached in memory; JWKS can refresh on `kid` miss.
 
 ## Configuration
@@ -200,6 +202,7 @@ Checklist:
 - Send `Auth-Gateway-Secret` on `forward_auth`.
 - Copy returned identity headers to upstream request headers.
 - Strip client-supplied `Remote-*` headers before auth.
+- Set `gateway.trusted_proxies` to Caddy's IP address or a dedicated proxy subnet. Keep the gateway port on a private network or bind it to loopback when Caddy runs on the host.
 
 Example:
 
@@ -218,20 +221,20 @@ auth.home.example.com {
 }
 
 paperless.home.example.com {
-	header {
-		-Remote-User
-		-Remote-Email
-		-Remote-Name
-		-Remote-Groups
-	}
+	route {
+		request_header -Remote-User
+		request_header -Remote-Email
+		request_header -Remote-Name
+		request_header -Remote-Groups
 
-	forward_auth pocket-shield:8080 {
-		uri /verify
-		copy_headers Remote-User Remote-Email Remote-Name Remote-Groups
-		header_up Auth-Gateway-Secret {env.AUTH_GATEWAY_SECRET}
-	}
+		forward_auth pocket-shield:8080 {
+			uri /verify
+			copy_headers Remote-User Remote-Email Remote-Name Remote-Groups
+			header_up Auth-Gateway-Secret {env.AUTH_GATEWAY_SECRET}
+		}
 
-	reverse_proxy paperless:8000
+		reverse_proxy paperless:8000
+	}
 }
 ```
 

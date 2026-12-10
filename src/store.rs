@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 use crate::models::{IdentityClaims, LoginTransaction, SessionEntry};
@@ -100,14 +101,17 @@ impl LoginStateStore {
         }
     }
 
-    pub async fn take_valid(&self, state: &str) -> Option<LoginTransaction> {
-        let now = Instant::now();
+    pub async fn take_valid(&self, state: &str, browser_token: &str) -> Option<LoginTransaction> {
         let mut guard = self.inner.write().await;
-        let tx = guard.remove(state)?;
-        if tx.expires_at <= now {
+        let tx = guard.get(state)?;
+        if tx.expires_at <= Instant::now() {
+            guard.remove(state);
             return None;
         }
-        Some(tx)
+        if !bool::from(tx.browser_token.as_bytes().ct_eq(browser_token.as_bytes())) {
+            return None;
+        }
+        guard.remove(state)
     }
 
     pub async fn sweep_expired(&self) {
@@ -127,12 +131,28 @@ mod tests {
 
     fn login_tx(expires_at: Instant) -> LoginTransaction {
         LoginTransaction {
+            browser_token: "browser-token".to_string(),
             nonce: "nonce".to_string(),
             pkce_verifier: None,
             rd: "https://app.example.com/".to_string(),
             client_key: "single".to_string(),
             expires_at,
         }
+    }
+
+    #[tokio::test]
+    async fn login_state_store_requires_the_matching_cookie_and_consumes_state_once() {
+        let store = LoginStateStore::new(2);
+        store
+            .insert(
+                "state".to_string(),
+                login_tx(Instant::now() + Duration::from_secs(10)),
+            )
+            .await;
+
+        assert!(store.take_valid("state", "wrong-cookie").await.is_none());
+        assert!(store.take_valid("state", "browser-token").await.is_some());
+        assert!(store.take_valid("state", "browser-token").await.is_none());
     }
 
     #[tokio::test]
@@ -150,9 +170,9 @@ mod tests {
             .insert("newer".to_string(), login_tx(now + Duration::from_secs(30)))
             .await;
 
-        assert!(store.take_valid("old").await.is_none());
-        assert!(store.take_valid("new").await.is_some());
-        assert!(store.take_valid("newer").await.is_some());
+        assert!(store.take_valid("old", "browser-token").await.is_none());
+        assert!(store.take_valid("new", "browser-token").await.is_some());
+        assert!(store.take_valid("newer", "browser-token").await.is_some());
     }
 
     #[tokio::test]
@@ -173,8 +193,8 @@ mod tests {
             .insert("new".to_string(), login_tx(now + Duration::from_secs(30)))
             .await;
 
-        assert!(store.take_valid("expired").await.is_none());
-        assert!(store.take_valid("valid").await.is_some());
-        assert!(store.take_valid("new").await.is_some());
+        assert!(store.take_valid("expired", "browser-token").await.is_none());
+        assert!(store.take_valid("valid", "browser-token").await.is_some());
+        assert!(store.take_valid("new", "browser-token").await.is_some());
     }
 }

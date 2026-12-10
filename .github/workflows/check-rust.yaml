@@ -1,0 +1,42 @@
+name: Check Rust
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the Rust toolchain
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: '2026.12.6'
+
+      - name: Check formatting
+        run: mise exec -- cargo fmt --all --check
+
+      - name: Check lints
+        run: mise exec -- cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        run: mise exec -- cargo test --locked
+
+      - name: Check dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_DENY_VERSION: '0.22.3'
+          CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        shell: bash
+        run: |
+          asset="cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/$asset.tar.gz"
+          gh release download "$CARGO_DENY_VERSION" --repo EmbarkStudios/cargo-deny --pattern "$asset.tar.gz" --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' "$CARGO_DENY_SHA256" "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" "$asset/cargo-deny"
+          mise exec -- "$RUNNER_TEMP/$asset/cargo-deny" --locked check

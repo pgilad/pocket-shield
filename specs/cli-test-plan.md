@@ -18,7 +18,7 @@ Validate end-to-end authentication behavior by launching the real `pocket-shield
 
 ## Test Environment
 - Rust integration tests in `tests/`.
-- Spawned child process: `target/debug/pocket-shield`.
+- Spawned child process: the binary Cargo supplies to the integration test.
 - Temporary files per test:
   - `config.toml`
   - `caddy shared secret`
@@ -41,10 +41,8 @@ Validate end-to-end authentication behavior by launching the real `pocket-shield
 - Stub scenarios are configurable per test (groups, nonce mismatch, audience mismatch).
 
 ## Binary Launch
-- Start gateway with:
-  - `--config <temp-config>`
-  - `--insecure` (for self-signed local TLS stub)
-- Poll `/healthz` until ready (timeout required).
+- Start the gateway with `--config <temp-config>` and set `gateway.oidc_internal_base_url` to the local HTTP stub.
+- Read the bound port from the startup log and verify `/healthz` within a fixed timeout.
 - Always terminate child process in test teardown.
 
 ## Test Cases
@@ -57,9 +55,9 @@ Validate end-to-end authentication behavior by launching the real `pocket-shield
 ### Steps
 1. Call `/verify` without session cookie and with valid forwarded headers + shared secret.
 2. Expect `302` to `/login?rd=...`.
-3. Call `/login`; expect `302` to stub `/authorize`.
+3. Call `/login` and expect `302` to stub `/authorize` and a short-lived host-only login cookie.
 4. Follow `/authorize`; expect redirect to `/callback?code=...&state=...`.
-5. Call `/callback`; expect `302` to original `rd` and `Set-Cookie`.
+5. Call `/callback` with the login cookie. Expect `302` to the original `rd`, a session cookie, and deletion of the login cookie.
 6. Call `/verify` again with session cookie.
 
 ### Assertions

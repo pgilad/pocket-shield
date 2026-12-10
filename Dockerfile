@@ -1,21 +1,18 @@
-FROM rust:1.100.1-slim-trixie AS chef
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 
 WORKDIR /app
-RUN cargo install --locked cargo-chef
+COPY Cargo.toml Cargo.lock ./
 
-FROM chef AS planner
+# Cache dependencies separately, then remove the placeholder binary and its fingerprints.
+RUN mkdir src \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --release --locked --bin pocket-shield \
+    && cargo clean --release --locked --package pocket-shield
 
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS builder
-
-COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --locked --recipe-path recipe.json
-COPY . .
+COPY src ./src
 RUN cargo build --release --locked --bin pocket-shield
 
-FROM gcr.io/distroless/cc-debian13:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 
 COPY --from=builder /app/target/release/pocket-shield /pocket-shield
 COPY config.example.toml /config.toml

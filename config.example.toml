@@ -6,6 +6,8 @@ public_base_url = "https://auth.example.com"
 # Optional: override OIDC backchannel calls (discovery/token/jwks) to an internal URL.
 # oidc_internal_base_url = "http://pocket-id:1411"
 listen_addr = "0.0.0.0:8080"
+# Set this to the addresses or CIDR ranges of proxies that supply client IPs.
+# trusted_proxies = ["172.30.0.10"]
 gateway_shared_secret_file = "/run/secrets/gateway_auth_secret"
 session_ttl_seconds = 43200
 login_ttl_seconds = 600

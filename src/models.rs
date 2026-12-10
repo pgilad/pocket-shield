@@ -15,8 +15,9 @@ pub struct SessionEntry {
     pub expires_at: Instant,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LoginTransaction {
+    pub browser_token: String,
     pub nonce: String,
     pub pkce_verifier: Option<String>,
     pub rd: String,

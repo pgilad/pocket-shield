@@ -61,12 +61,3 @@ pub fn build_pkce_challenge(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
     URL_SAFE_NO_PAD.encode(digest)
 }
-
-pub fn parse_x_forwarded_for(value: &str) -> Option<String> {
-    let first = value.split(',').next()?.trim();
-    if first.is_empty() {
-        None
-    } else {
-        Some(first.to_string())
-    }
-}
