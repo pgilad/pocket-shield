@@ -18,6 +18,9 @@ jobs:
         with:
           version: '2026.12.6'
 
+      - name: Install formatting and lint tools
+        run: mise exec -- rustup component add rustfmt clippy
+
       - name: Check formatting
         run: mise exec -- cargo fmt --all --check
 
